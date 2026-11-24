@@ -15,17 +15,30 @@
   }
 
   function stripTags(html) {
-    return normalizeSpaces(String(html || "").replace(/<[^>]*>/g, " "));
+    return normalizeSpaces(
+      String(html || "")
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]*>/g, " ")
+    );
   }
 
   function decodeHtmlEntities(value) {
     return String(value || "")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, "\"")
-      .replace(/&#39;/g, "'");
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, "\"")
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+        const code = parseInt(hex, 16);
+        return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : _;
+      })
+      .replace(/&#(\d+);/g, (_, dec) => {
+        const code = parseInt(dec, 10);
+        return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : _;
+      });
   }
 
   const REPORT_TITLE_SELECTOR_CANDIDATES = [
@@ -218,25 +231,39 @@
       return facts;
     }
 
-    const labelMap = {
+    const FACTS_MAX_LEN = 200;
+    const rawLabelMap = {
       허가번호: "permitNumber",
       보고서명: "reportTitle",
+      간행물명: "reportTitle",
+      자료명: "reportTitle",
       "유적명(사업명)": "siteName",
       발간기관: "agency",
       발행기관: "agency",
       생산기관: "agency",
+      조사기관: "agency",
+      실측설계기관: "agency",
       저작권자: "agency",
       제출일: "submittedDate",
       발행일: "submittedDate",
       "촬영(생성)일자": "submittedDate",
       생산년도: "year",
+      발간연도: "year",
+      발간년도: "year",
+      발행연도: "year",
+      발행년도: "year",
+      제작연도: "year",
+      제작년도: "year",
       "조사 시도": "province",
       "조사 시군구": "district"
     };
+    const compactLabelMap = Object.fromEntries(
+      Object.entries(rawLabelMap).map(([label, key]) => [label.replace(/\s+/g, ""), key])
+    );
 
     for (const header of Array.from(doc.querySelectorAll("th, dt"))) {
       const label = normalizeSpaces(header.textContent);
-      const key = labelMap[label];
+      const key = compactLabelMap[label.replace(/\s+/g, "")];
       if (!key) {
         continue;
       }
@@ -244,7 +271,7 @@
       if (!value && /^dt$/i.test(header.tagName)) {
         value = normalizeSpaces(header.nextElementSibling && header.nextElementSibling.textContent);
       }
-      if (value) {
+      if (value && value.length <= FACTS_MAX_LEN && !facts[key]) {
         facts[key] = value;
       }
     }
@@ -259,9 +286,9 @@
       if (!labelEl || !valueEl) {
         continue;
       }
-      const key = labelMap[normalizeSpaces(labelEl.textContent)];
+      const key = compactLabelMap[normalizeSpaces(labelEl.textContent).replace(/\s+/g, "")];
       const value = normalizeSpaces(valueEl.textContent);
-      if (key && value) {
+      if (key && value && value.length <= FACTS_MAX_LEN && !facts[key]) {
         facts[key] = value;
       }
     }

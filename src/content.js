@@ -29,6 +29,9 @@
   let eminwonQueueWaiter = null;
   let bridgedEminwonContexts = [];
   let extensionEnabled = true;
+  let lastCapturedControl = null;
+  let lastCapturedAt = 0;
+  const INTENT_DEBOUNCE_MS = 250;
 
   if (!constants || !extractors || !filename) {
     return;
@@ -105,6 +108,7 @@
       return constants.SOURCES.IHA;
     }
     if (
+      host === constants.HOSTS.HERITAGE_IP ||
       host.includes(constants.HOSTS.HERITAGE) ||
       host.includes(constants.HOSTS.CHA) ||
       host.includes(constants.HOSTS.KHS)
@@ -985,6 +989,13 @@
       ? event.target.closest("a, button, input, [onclick], [data-url], [data-filename]")
       : null;
 
+    const now = Date.now();
+    if (control && control === lastCapturedControl && now - lastCapturedAt < INTENT_DEBOUNCE_MS) {
+      return;
+    }
+    lastCapturedControl = control;
+    lastCapturedAt = now;
+
     if (isEminwonContextFrame()) {
       sendSingleEminwonContextForNativeDownload(control);
       return;
@@ -1162,9 +1173,33 @@
     captureDownloadIntent(event);
   }, true);
 
+  function isTrustedBridgeMessage(event) {
+    if (!event) {
+      return false;
+    }
+    const childWindows = childFrames().map((frame) => frame.contentWindow);
+    const allowedSource = event.source === window ||
+      event.source === window.parent ||
+      childWindows.includes(event.source);
+    if (!allowedSource) {
+      return false;
+    }
+    const origin = String(event.origin || "");
+    if (!origin || origin === "null" || origin === location.origin) {
+      return true;
+    }
+    return Boolean(constants.sitePolicy && constants.sitePolicy.isReportSite(origin));
+  }
+
   window.addEventListener("message", (event) => {
     const data = event && event.data;
     if (!data) {
+      return;
+    }
+    const isBridgeMessage = data.type === EMINWON_CONTEXT_BRIDGE_TYPE ||
+      data.type === EMINWON_CONTEXT_REQUEST_TYPE ||
+      data.type === EMINWON_QUEUE_BRIDGE_TYPE;
+    if (!isBridgeMessage || !isTrustedBridgeMessage(event)) {
       return;
     }
     if (!extensionEnabled) {

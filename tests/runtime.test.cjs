@@ -51,3 +51,36 @@ test('report scope follows blob, wrapped URLs and university proxies', () => {
     assert.equal(policy.isReportSite(url), true, url); assert.equal(policy.isAcademicSite(url), false, url);
   }
 });
+
+test('async storage hydration does not clobber existing report contexts and tabSources on worker wake-up', async t => {
+  const initialData = {
+    archReportDownloadState: {
+      pendingContexts: [{
+        tabId: 10, frameId: 0,
+        context: {
+          source: 'heritage', agency: '기존기관', year: '2024', reportTitle: '기존 보고서',
+          pageUrl: 'https://www.heritage.go.kr/old', downloadUrl: 'https://www.heritage.go.kr/old.pdf',
+          originalFilename: 'old.pdf', capturedAt: Date.now() - 5000
+        }
+      }],
+      tabSources: {
+        '10': { source: 'heritage', pageUrl: 'https://www.heritage.go.kr/old', frames: {}, capturedAt: Date.now() - 5000 }
+      }
+    }
+  };
+  const worker = createWorker(root, { data: initialData, asyncStorage: true });
+  t.after(() => worker.dispose());
+
+  // 비동기 restoreState()가 완료되기 전에 새 탭(22)의 컨텍스트 메시지가 도착한 상황
+  worker.message({ type: 'arch-report-download-context', context: {
+    source: 'nrich', agency: '신규기관', year: '2026', reportTitle: '신규 보고서',
+    pageUrl: 'https://portal.nrich.go.kr/new', downloadUrl: 'https://portal.nrich.go.kr/new.pdf',
+    originalFilename: 'new.pdf', capturedAt: Date.now()
+  } }, { tab: { id: 22 }, frameId: 0 });
+
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  assert.equal(worker.data.archReportDownloadState.pendingContexts.length, 2, '기존 탭과 새 탭 보고서 컨텍스트가 모두 보존되어야 한다');
+  assert.ok(worker.data.archReportDownloadState.tabSources['10'], '기존 탭 출처가 덮어써지지 않아야 한다');
+  assert.ok(worker.data.archReportDownloadState.tabSources['22'], '새 탭 출처도 저장되어야 한다');
+});

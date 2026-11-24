@@ -109,6 +109,23 @@
   let dragInsertIndex = null;
   let insertMarker = null;
 
+  function detectPopupByteLimit() {
+    const cap = Number(constants && constants.MAX_FILENAME_BYTES) || 235;
+    try {
+      if (typeof navigator === "undefined") return 0;
+      const platform = String(
+        (navigator.userAgentData && navigator.userAgentData.platform) ||
+        navigator.platform ||
+        navigator.userAgent ||
+        ""
+      );
+      return /^win|windows/i.test(platform) ? 0 : cap;
+    } catch (_error) {
+      return 0;
+    }
+  }
+  const popupByteLimit = detectPopupByteLimit();
+
   const els = {};
 
   function tokenLabel(token) {
@@ -147,6 +164,10 @@
   }
 
   function isSupportedPageUrl(url) {
+    if (constants.sitePolicy && typeof constants.sitePolicy.isReportSite === "function" &&
+        constants.sitePolicy.isReportSite(url)) {
+      return true;
+    }
     try {
       const hostname = new URL(url).hostname;
       return Object.values(constants.HOSTS).some((host) => hostMatches(hostname, host));
@@ -175,8 +196,12 @@
   }
 
   function updatePreview() {
-    els.previewMain.value = filename.renderFilename(currentContext, settings);
-    els.previewAttachment.value = filename.renderFilename(sampleAttachment, settings);
+    els.previewMain.value = filename.renderFilename(currentContext, settings, undefined, {
+      maxBytes: popupByteLimit
+    });
+    els.previewAttachment.value = filename.renderFilename(sampleAttachment, settings, undefined, {
+      maxBytes: popupByteLimit
+    });
   }
 
   function updateEnabledUi() {
@@ -339,7 +364,12 @@
       if (templatesEqual(settings.template, preset.template)) {
         button.classList.add("active");
       }
-      button.innerHTML = `<strong>${preset.label}</strong><span>${preset.description}</span>`;
+      const strong = document.createElement("strong");
+      strong.textContent = preset.label;
+      const span = document.createElement("span");
+      span.textContent = preset.description;
+      button.appendChild(strong);
+      button.appendChild(span);
       button.addEventListener("click", () => applyPreset(preset));
       els.presetList.appendChild(button);
     }
@@ -383,7 +413,9 @@
       const paletteToken = event.dataTransfer.getData("application/json");
       clearInsertMarker();
       if (paletteToken) {
-        addToken(JSON.parse(paletteToken), index);
+        try {
+          addToken(JSON.parse(paletteToken), index);
+        } catch (_error) {}
         return;
       }
       moveToken(draggedRecipeIndex, index);
@@ -483,15 +515,22 @@
         !unusableMetadataPattern.test(filename.normalizeSpaces(meta && meta.agency));
     };
 
+    let copyTimer = null;
     const showCopiedState = () => {
-      const originalText = copyBtn.textContent;
+      if (!copyBtn.dataset.originalText) {
+        copyBtn.dataset.originalText = copyBtn.textContent;
+      }
+      if (copyTimer) {
+        clearTimeout(copyTimer);
+      }
       copyBtn.textContent = "복사됨!";
       copyBtn.style.background = "#15803d";
       copyBtn.style.borderColor = "#15803d";
-      setTimeout(() => {
-        copyBtn.textContent = originalText;
+      copyTimer = setTimeout(() => {
+        copyBtn.textContent = copyBtn.dataset.originalText;
         copyBtn.style.background = "";
         copyBtn.style.borderColor = "";
+        copyTimer = null;
       }, constants.TIMING.COPIED_STATE_MS);
     };
 

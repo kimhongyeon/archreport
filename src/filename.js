@@ -54,8 +54,26 @@
       .toLowerCase();
   }
 
+  const DOCUMENT_EXTENSIONS = /^\.(?:pdf|hwp|hwpx|doc|docx|zip|epub|djvu|ppt|pptx|xls|xlsx|txt|rtf|odt|xps|tif|tiff)$/;
+  const MIME_EXTENSIONS = {
+    "application/pdf": ".pdf",
+    "application/x-pdf": ".pdf",
+    "application/haansofthwp": ".hwp",
+    "application/x-hwp": ".hwp",
+    "application/vnd.hancom.hwp": ".hwp",
+    "application/vnd.hancom.hwpx": ".hwpx",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/zip": ".zip",
+    "application/epub+zip": ".epub"
+  };
+
   function stripPdfExtension(value) {
     return String(value || "").replace(/\.pdf$/i, "");
+  }
+
+  function stripKnownExtension(value) {
+    return String(value || "").replace(/\.(?:pdf|hwp|hwpx|doc|docx|zip|epub|djvu|ppt|pptx|xls|xlsx|txt|rtf|odt|xps|tif|tiff)$/i, "");
   }
 
   function extensionFromFilename(filename) {
@@ -64,13 +82,26 @@
     return match ? `.${match[1].toLowerCase()}` : "";
   }
 
+  // 실제 문서 형식을 알려주는 확장자만 신뢰한다(.do, .ajax, .jsp 등 서버 스크립트 확장자 배제).
+  function chooseExtension(originalFilename, downloadItem) {
+    const item = downloadItem || {};
+    const mime = String(item.mime || "").toLowerCase().split(";")[0].trim();
+    const candidates = [
+      extensionFromFilename(item.filename),
+      MIME_EXTENSIONS[mime] || "",
+      extensionFromFilename(originalFilename),
+      extensionFromFilename(item.finalUrl || item.url)
+    ];
+    return candidates.find((ext) => ext && DOCUMENT_EXTENSIONS.test(ext)) || ".pdf";
+  }
+
   function filenameFromUrl(url) {
     if (!url) {
       return "";
     }
     try {
       const parsed = new URL(url, "https://example.invalid");
-      const fileParam = parsed.searchParams.get("file");
+      const fileParam = parsed.searchParams.get("file") || parsed.searchParams.get("fileName") || parsed.searchParams.get("filename");
       if (fileParam) {
         return decodeURIComponent(fileParam.split("/").pop() || "");
       }
@@ -85,14 +116,59 @@
     }
   }
 
-  function sanitizeFilenameBase(value) {
-    const cleaned = stripPdfExtension(value)
+  function byteLength(value) {
+    const text = String(value || "");
+    if (typeof TextEncoder === "function") {
+      return new TextEncoder().encode(text).length;
+    }
+    if (typeof Buffer !== "undefined" && typeof Buffer.byteLength === "function") {
+      return Buffer.byteLength(text, "utf8");
+    }
+    return text.length;
+  }
+
+  // 코드포인트 단위로 잘라 서로게이트 페어(이모지 등)가 반쪽만 남지 않게 한다.
+  function truncateToByteLength(value, maxBytes) {
+    const text = String(value || "");
+    const limit = Math.max(0, Math.floor(Number(maxBytes) || 0));
+    if (limit <= 0) {
+      return "";
+    }
+    if (byteLength(text) <= limit) {
+      return text;
+    }
+    let output = "";
+    let used = 0;
+    for (const char of text) {
+      const size = byteLength(char);
+      if (used + size > limit) {
+        break;
+      }
+      output += char;
+      used += size;
+    }
+    return output;
+  }
+
+  function sanitizeFilenameBase(value, maxLength, maxBytes) {
+    const cleaned = stripKnownExtension(value)
       .replace(/[<>:"/\\|?*\x00-\x1F]/g, "")
       .replace(/\s+/g, " ")
       .replace(/[. ]+$/g, "")
       .trim();
 
-    return cleaned.slice(0, 180);
+    if (!cleaned) {
+      return "";
+    }
+    const charLimit = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0
+      ? Math.floor(Number(maxLength))
+      : 180;
+    let sliced = cleaned.slice(0, charLimit);
+    const byteLimit = Number(maxBytes);
+    if (Number.isFinite(byteLimit) && byteLimit > 0) {
+      sliced = truncateToByteLength(sliced, byteLimit);
+    }
+    return sliced.replace(/[. ]+$/g, "").trim();
   }
 
   function resolveSeparator(token) {
@@ -109,16 +185,16 @@
     const value = context && Object.prototype.hasOwnProperty.call(context, field)
       ? context[field]
       : "";
-    return stripPdfExtension(normalizeSpaces(value));
+    return stripKnownExtension(normalizeSpaces(value));
   }
 
   function deriveAttachmentTitle(reportTitle, fileTitle, originalFilename) {
-    const fileStem = stripPdfExtension(normalizeSpaces(fileTitle || originalFilename || ""));
+    const fileStem = stripKnownExtension(normalizeSpaces(fileTitle || originalFilename || ""));
     const report = normalizeSpaces(reportTitle);
     if (!fileStem) {
       return "";
     }
-    if (/^(원본|본문|다운로드|download|file|report|includeFileDownLoad)$/i.test(fileStem)) {
+    if (/^(원본|본문|다운로드|download|file|report|includeFileDownLoad|get_item_filedownload|filedownload|downloadfile|filedown)$/i.test(fileStem)) {
       return "";
     }
     if (normalizeComparable(fileStem) === normalizeComparable(report)) {
@@ -135,7 +211,12 @@
 
   function withDerivedContext(context) {
     const next = Object.assign({}, context || {});
-    next.originalFilename = normalizeSpaces(next.originalFilename || filenameFromUrl(next.downloadUrl || ""));
+    let urlFilename = filenameFromUrl(next.downloadUrl || "");
+    const urlExt = extensionFromFilename(urlFilename);
+    if (urlExt && !DOCUMENT_EXTENSIONS.test(urlExt)) {
+      urlFilename = "";
+    }
+    next.originalFilename = normalizeSpaces(next.originalFilename || urlFilename);
     next.fileTitle = normalizeSpaces(next.fileTitle || next.originalFilename);
     next.reportTitle = normalizeSpaces(next.reportTitle || next.title || "");
     next.attachmentTitle = normalizeSpaces(
@@ -152,7 +233,7 @@
     return next;
   }
 
-  function renderTemplate(context, settings) {
+  function renderTemplate(context, settings, maxLength, maxBytes) {
     const activeSettings = settings && Array.isArray(settings.template)
       ? settings
       : DEFAULT_SETTINGS;
@@ -191,41 +272,43 @@
       pendingSeparator = "";
     }
 
-    return sanitizeFilenameBase(output);
+    return sanitizeFilenameBase(output, maxLength, maxBytes);
   }
 
-  function fallbackBase(context) {
+  function fallbackBase(context, maxLength, maxBytes) {
     const derivedContext = withDerivedContext(context);
     return sanitizeFilenameBase(
       derivedContext.reportTitle ||
-      stripPdfExtension(derivedContext.originalFilename) ||
-      "국가유산 보고서"
+      stripKnownExtension(derivedContext.originalFilename) ||
+      "국가유산 보고서",
+      maxLength,
+      maxBytes
     );
   }
 
-  function renderFilename(context, settings, downloadItem) {
-    const base = renderTemplate(context, settings) || fallbackBase(context);
+  function renderFilename(context, settings, downloadItem, options) {
     const derivedContext = withDerivedContext(context);
-
     const activeSettings = settings && Array.isArray(settings.template)
       ? settings
       : DEFAULT_SETTINGS;
     const templateHasSequence = activeSettings.template.some(
       (token) => token && token.kind === "field" && token.value === "sequenceNumber"
     );
+    const sequenceSuffix = derivedContext.sequenceNumber && !templateHasSequence
+      ? ` ${derivedContext.sequenceNumber}`
+      : "";
+    const extension = chooseExtension(derivedContext.originalFilename, downloadItem);
+    const maxBaseLength = Math.max(1, 180 - sequenceSuffix.length - extension.length);
+    const byteBudget = Number(options && options.maxBytes);
+    const maxBaseBytes = Number.isFinite(byteBudget) && byteBudget > 0
+      ? Math.max(1, byteBudget - byteLength(sequenceSuffix) - byteLength(extension))
+      : 0;
 
-    let finalBase = base;
-    if (derivedContext.sequenceNumber && !templateHasSequence) {
-      finalBase = `${base} ${derivedContext.sequenceNumber}`;
-    }
+    const base = renderTemplate(derivedContext, activeSettings, maxBaseLength, maxBaseBytes) ||
+      fallbackBase(derivedContext, maxBaseLength, maxBaseBytes) ||
+      "보고서";
 
-    const extension =
-      extensionFromFilename(derivedContext.originalFilename) ||
-      extensionFromFilename(downloadItem && downloadItem.filename) ||
-      extensionFromFilename(downloadItem && downloadItem.url) ||
-      ".pdf";
-
-    return `${finalBase}${extension}`;
+    return `${base}${sequenceSuffix}${extension}`;
   }
 
   function mergeSettings(stored) {
@@ -241,6 +324,8 @@
     DEFAULT_TEMPLATE,
     FIELD_LABELS,
     SEPARATOR_VALUES,
+    byteLength,
+    chooseExtension,
     clone,
     deriveAttachmentTitle,
     extensionFromFilename,
@@ -251,7 +336,9 @@
     renderFilename,
     renderTemplate,
     sanitizeFilenameBase,
+    stripKnownExtension,
     stripPdfExtension,
+    truncateToByteLength,
     withDerivedContext
   };
 

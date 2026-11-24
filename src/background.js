@@ -37,6 +37,28 @@ let zipDownloadStates = {};
 let downloadFilenameListenerRegistered = false;
 let settingsLoaded = false;
 
+// Windows(NTFS)는 문자 수 제한(180자)이 먼저 걸리고, macOS(APFS)/리눅스(ext4 등)는
+// 255 UTF-8 바이트가 먼저 걸린다. 플랫폼에 맞춰 바이트 상한을 정한다.
+function detectFilenameByteLimit() {
+  const cap = Number(constants.MAX_FILENAME_BYTES) || 235;
+  try {
+    if (typeof navigator === "undefined") {
+      return cap;
+    }
+    const platform = String(
+      (navigator.userAgentData && navigator.userAgentData.platform) ||
+      navigator.platform ||
+      navigator.userAgent ||
+      ""
+    );
+    return /^win|windows/i.test(platform) ? 0 : cap;
+  } catch (_error) {
+    return cap;
+  }
+}
+
+const filenameByteLimit = detectFilenameByteLimit();
+
 function hasChromeApi(path) {
   let current = typeof chrome !== "undefined" ? chrome : null;
   for (const key of path) {
@@ -104,18 +126,32 @@ function unregisterDownloadFilenameListener() {
 const STATE_STORAGE_KEY = "archReportDownloadState";
 let stateRestored = false;
 let stateRestoreWaiters = [];
+let needsPersistAfterRestore = false;
+let forgottenTabsDuringRestore = new Set();
 
 function stateArea() {
   if (hasChromeApi(["storage", "session", "get"])) return chrome.storage.session;
   return null;
 }
 
-function persistState() {
+function writeStateToStorage() {
   const area = stateArea();
   if (!area) return;
   try {
     area.set({ [STATE_STORAGE_KEY]: { pendingContexts, tabSources } }, () => consumeLastError());
   } catch (_error) {}
+}
+
+function persistState() {
+  const area = stateArea();
+  if (!area) return;
+  // 워커 기동 직후 비동기 restoreState()가 끝나기 전에 빈 메모리 상태로 덮어쓰지 않는다.
+  if (!stateRestored) {
+    needsPersistAfterRestore = true;
+    restoreState();
+    return;
+  }
+  writeStateToStorage();
 }
 
 function restoreState(callback) {
@@ -127,7 +163,17 @@ function restoreState(callback) {
   stateRestoreWaiters.push(done);
   if (stateRestoreWaiters.length > 1) return;
   const finish = () => {
+    if (forgottenTabsDuringRestore.size) {
+      for (const tabIdKey of forgottenTabsDuringRestore) {
+        delete tabSources[tabIdKey];
+      }
+      forgottenTabsDuringRestore.clear();
+    }
     stateRestored = true;
+    if (needsPersistAfterRestore) {
+      needsPersistAfterRestore = false;
+      writeStateToStorage();
+    }
     const waiters = stateRestoreWaiters;
     stateRestoreWaiters = [];
     waiters.forEach(fn => { try { fn(); } catch (_error) {} });
@@ -809,7 +855,9 @@ function decideDownloadFilename(downloadItem, safeSuggest) {
     }
 
     const context = entry.context;
-    const filename = filenameModule.renderFilename(context, settingsCache, downloadItem);
+    const filename = filenameModule.renderFilename(context, settingsCache, downloadItem, {
+      maxBytes: filenameByteLimit
+    });
     if (!filename) {
       debugWarn("leaving download filename unchanged because rendered filename is empty", {
         downloadId: downloadItem && downloadItem.id,
@@ -899,14 +947,38 @@ function registerChromeListeners() {
       const frameId = sender ? sender.frameId : 0;
       rememberTabSource(tabId, context.source, context.pageUrl, frameId);
 
-      const existingIndex = pendingContexts.findIndex((entry) =>
-        entry.tabId === tabId &&
-        ((context.downloadUrl && entry.context.downloadUrl === context.downloadUrl) ||
-         (context.originalFilename && entry.context.originalFilename === context.originalFilename))
-      );
+      const existingIndex = pendingContexts.findIndex((entry) => {
+        if (!entry || entry.tabId !== tabId || !entry.context) {
+          return false;
+        }
+        if (context.queueBatchId || entry.context.queueBatchId) {
+          return Boolean(
+            context.queueBatchId &&
+            entry.context.queueBatchId === context.queueBatchId &&
+            String(entry.context.queueOrder || "") === String(context.queueOrder || "")
+          );
+        }
+        if (context.downloadUrl && entry.context.downloadUrl === context.downloadUrl) {
+          return true;
+        }
+        if (context.originalFilename && entry.context.originalFilename === context.originalFilename) {
+          return true;
+        }
+        return Boolean(
+          !context.downloadUrl &&
+          !context.originalFilename &&
+          !entry.context.downloadUrl &&
+          !entry.context.originalFilename &&
+          entry.frameId === frameId &&
+          entry.context.pageUrl === context.pageUrl &&
+          entry.context.reportTitle === context.reportTitle &&
+          String(entry.context.sequenceNumber || "") === String(context.sequenceNumber || "")
+        );
+      });
 
       if (existingIndex >= 0) {
         pendingContexts[existingIndex].context = context;
+        pendingContexts[existingIndex].frameId = frameId;
       } else {
         pendingContexts.push({
           context,
@@ -953,6 +1025,9 @@ function registerChromeListeners() {
 
   chrome.tabs.onRemoved.addListener((tabId) => {
     chrome.storage.local.remove([`reportMetadata_${tabId}`]);
+    if (!stateRestored) {
+      forgottenTabsDuringRestore.add(String(tabId));
+    }
     delete tabSources[String(tabId)];
     persistState();
   });
@@ -993,6 +1068,9 @@ if (typeof module !== "undefined" && module.exports) {
         unregisterDownloadFilenameListener();
         coopBackground._reset();
         stateRestored = true;
+        stateRestoreWaiters = [];
+        needsPersistAfterRestore = false;
+        forgottenTabsDuringRestore = new Set();
         settingsLoaded = false;
         pendingContexts = [];
         tabSources = {};

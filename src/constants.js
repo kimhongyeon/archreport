@@ -18,6 +18,7 @@
 
   const HOSTS = {
     HERITAGE: "heritage.go.kr",
+    HERITAGE_IP: "116.67.83.213",
     CHA: "cha.go.kr",
     KHS: "khs.go.kr",
     EMINWON: "e-minwon.go.kr",
@@ -25,6 +26,10 @@
     CIHC: "cihc.or.kr",
     IHA: "iha.go.kr"
   };
+
+  // macOS(APFS)/리눅스(ext4 등)의 파일명 한 조각 255바이트 한도 보호용 상한.
+  // Windows(NTFS)는 문자 수 제한(180자)이 먼저 걸리므로 호출부에서 OS별로 적용한다.
+  const MAX_FILENAME_BYTES = 235;
 
   const SOURCES = {
     HERITAGE: "heritage",
@@ -65,6 +70,7 @@
     APP_TITLE,
     COEXISTENCE,
     HOSTS,
+    MAX_FILENAME_BYTES,
     MESSAGES,
     SETTINGS_STORAGE_KEY: "archReportSettings",
     SOURCES,

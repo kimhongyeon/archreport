@@ -1094,3 +1094,113 @@ test("background renames e-minwon queue downloads even when another extension re
     delete global.chrome;
   }
 });
+
+// ── 0.2.1: 확장자 보호, 바이트 한도, 엔티티 디코딩, 빈 URL 컨텍스트 중복 억제 ──
+
+test("renderFilename ignores .do, .ajax, and .nihc script names and picks real document extensions", () => {
+  assert.equal(
+    filename.chooseExtension("includeFileDownLoad.do", { filename: "download.pdf", mime: "application/pdf" }),
+    ".pdf"
+  );
+  assert.equal(
+    filename.chooseExtension("", { filename: "get_item_filedownload.ajax", mime: "application/haansofthwp" }),
+    ".hwp"
+  );
+  assert.equal(
+    filename.renderFilename({
+      reportTitle: "경주 월성 발굴조사 보고서",
+      year: "2025",
+      agency: "국립경주문화유산연구소",
+      downloadUrl: "/kor/includeFileDownLoad.do"
+    }, filename.mergeSettings(), { filename: "download.pdf", mime: "application/pdf" }),
+    "국립경주문화유산연구소, 2025, 경주 월성 발굴조사 보고서.pdf"
+  );
+  assert.equal(
+    filename.renderFilename({
+      reportTitle: "무형문화유산 자원조사 연구",
+      year: "2012",
+      agency: "국립무형유산원"
+    }, filename.mergeSettings(), {
+      filename: "get_item_filedownload.ajax",
+      url: "https://www.iha.go.kr/service/get_item_filedownload.ajax?item_rowid=96455",
+      mime: "application/pdf"
+    }),
+    "국립무형유산원, 2012, 무형문화유산 자원조사 연구.pdf"
+  );
+});
+
+test("truncateToByteLength cuts on code point boundaries and renderFilename budgets sequenceNumber + extension", () => {
+  assert.equal(filename.truncateToByteLength("가나다라", 9), "가나다");
+  assert.equal(filename.truncateToByteLength("a🙂b", 4), "a");
+  assert.equal(filename.truncateToByteLength("a🙂b", 5), "a🙂");
+
+  const longRendered = filename.renderFilename({
+    agency: "(재)한울문화유산연구원",
+    year: "2026",
+    reportTitle: "가".repeat(120),
+    sequenceNumber: "12"
+  }, filename.mergeSettings(), { filename: "report.pdf" }, { maxBytes: 235 });
+
+  assert.ok(filename.byteLength(longRendered) <= 235, `actual bytes: ${filename.byteLength(longRendered)}`);
+  assert.ok(longRendered.endsWith(" 12.pdf"), longRendered);
+});
+
+test("decodeHtmlEntities decodes numeric entities and stripTags strips script/style contents", () => {
+  assert.equal(extractors.decodeHtmlEntities("경주&#x0020;월성&#40;1권&#41;&apos;s"), "경주 월성(1권)'s");
+  assert.equal(
+    extractors.stripTags("<div>발행년도 2025<script>var year = 1999;</script><style>.x{}</style></div>"),
+    "발행년도 2025"
+  );
+});
+
+test("extractTableFactsFromDocument normalizes label spacing and rejects oversized layout cells", () => {
+  const doc = {
+    querySelectorAll(selector) {
+      if (selector !== "th, dt") return [];
+      return [
+        fakeHeader("조사기관", "국립문화유산연구원"),
+        fakeHeader("발간 연도", "2023"),
+        fakeHeader("조사시도", "경북"),
+        fakeHeader("보고서명", "가".repeat(250))
+      ];
+    }
+  };
+  const facts = extractors.extractTableFactsFromDocument(doc);
+  assert.equal(facts.agency, "국립문화유산연구원");
+  assert.equal(facts.year, "2023");
+  assert.equal(facts.province, "경북");
+  assert.equal(facts.reportTitle, undefined);
+});
+
+test("background deduplicates empty-URL contexts while keeping distinct e-minwon queue items", () => {
+  const { createWorker } = require("./helpers/chrome.cjs");
+  const worker = createWorker(path.join(__dirname, ".."), { id: "ponmlkjihgfedcbaponmlkjihgfedcba", register: false });
+  try {
+    const baseCtx = {
+      source: "cihc",
+      reportTitle: "조선왕실 가봉태실 근현대 학술자료집",
+      agency: "충남역사문화연구원",
+      year: "2025",
+      pageUrl: "https://www.cihc.or.kr/kor/22/archive/01",
+      downloadUrl: "",
+      originalFilename: ""
+    };
+    for (let i = 0; i < 6; i += 1) {
+      worker.message({ type: "arch-report-download-context", context: Object.assign({}, baseCtx, { capturedAt: Date.now() + i }) }, { tab: { id: 10 }, frameId: 0 });
+    }
+    assert.equal(worker.data.archReportDownloadState.pendingContexts.length, 1);
+
+    const queueBase = {
+      source: "e-minwon",
+      reportTitle: "다중 보고서",
+      originalFilename: "report.pdf",
+      pageUrl: "https://www.e-minwon.go.kr/detail",
+      queueBatchId: "batch-99"
+    };
+    worker.message({ type: "arch-report-download-context", context: Object.assign({}, queueBase, { queueOrder: "1", sequenceNumber: "1" }) }, { tab: { id: 12 }, frameId: 0 });
+    worker.message({ type: "arch-report-download-context", context: Object.assign({}, queueBase, { queueOrder: "2", sequenceNumber: "2" }) }, { tab: { id: 12 }, frameId: 0 });
+    assert.equal(worker.data.archReportDownloadState.pendingContexts.length, 3);
+  } finally {
+    worker.dispose();
+  }
+});
