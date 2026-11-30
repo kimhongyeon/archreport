@@ -83,7 +83,7 @@ npm test
 
 ## 📄 라이선스
 
-이 프로젝트는 **GNU General Public License v2.0 only** 조건으로 배포됩니다. 자세한 내용은 [LICENSE](LICENSE)를 확인해 주세요.
+이 프로젝트는 **MIT License** 조건으로 배포됩니다. 자세한 내용은 [LICENSE](LICENSE)를 확인해 주세요.
 
 ## Citation
 

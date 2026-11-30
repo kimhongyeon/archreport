@@ -5,6 +5,7 @@ title: "archreport: 보고서 파일명 수정을 손쉽게"
 authors:
   - family-names: Hwang
     given-names: Jinseo
+license: MIT
 repository-code: "https://github.com/lzpxilfe/archreport"
 url: "https://github.com/lzpxilfe/archreport"
 date-released: 2026-07-10
